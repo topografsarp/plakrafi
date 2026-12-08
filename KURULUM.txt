@@ -1,0 +1,23 @@
+PLAK RAFI - iPhone'a kurulum
+
+Gerekenler: Mac, güncel Xcode (App Store'dan, ücretsiz; en az Xcode 16),
+iOS 17 veya üstü iPhone, kablo, Apple hesabı.
+
+1. Zip'i aç, PlakRafi.xcodeproj dosyasına çift tıkla.
+2. Xcode > Settings > Accounts bölümünden Apple hesabını ekle.
+3. Solda PlakRafi projesine tıkla > TARGETS: PlakRafi > Signing & Capabilities.
+   - Team: kendi adın (Personal Team)
+   - Bundle Identifier: com.adin.plakrafi gibi sana özel bir şey yaz.
+4. iPhone'u Mac'e bağla, "Bu bilgisayara güven" de.
+5. iPhone: Ayarlar > Gizlilik ve Güvenlik > Geliştirici Modu: Aç (telefon yeniden başlar).
+6. Xcode'un üst çubuğunda cihaz olarak iPhone'unu seç, Run (▶) düğmesine bas.
+7. Telefon geliştiriciye güvenilmediğini söylerse:
+   Ayarlar > Genel > VPN ve Aygıt Yönetimi > hesabına dokun > Güven.
+8. Uygulamada dişli simgesi > Discogs anahtarını gir
+   (discogs.com > Settings > Developers > Generate new token).
+
+Ücretsiz Apple hesabıyla uygulama 7 gün sonra açılmaz; 6. adımı tekrarla.
+Uygulamayı silmediğin sürece arşivin kalır.
+
+Yan raf için: iPhone'da dikey yön kilidi kapalı olmalı
+(Denetim Merkezi'nden), sonra telefonu yan çevir.
