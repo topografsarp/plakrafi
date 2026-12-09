@@ -13,6 +13,7 @@ struct AddView: View {
     @State var results: [ReleaseHit] = []
     @State var status = ""
     @State var busy = false
+    @FocusState var typing: Bool
 
     var body: some View {
         NavigationStack {
@@ -33,9 +34,21 @@ struct AddView: View {
                 }
 
                 Section("Ya da adını yaz") {
-                    TextField("Sanatçı ve albüm adı", text: $query)
-                        .submitLabel(.search)
-                        .onSubmit { Task { await find(text: query, auto: false) } }
+                    HStack {
+                        TextField("Sanatçı ve albüm adı", text: $query)
+                            .focused($typing)
+                            .submitLabel(.search)
+                            .autocorrectionDisabled()
+                            .onSubmit { Task { await find(text: query, auto: false) } }
+                        Button("Ara") {
+                            typing = false
+                            Task { await find(text: query, auto: false) }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { typing = true }
                 }
 
                 if busy || !status.isEmpty {
