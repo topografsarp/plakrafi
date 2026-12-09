@@ -14,6 +14,8 @@ struct AddView: View {
     @State var status = ""
     @State var busy = false
     @FocusState var typing: Bool
+    /// Süren arama; yenisi başlayınca ya da ekran kapanınca durdurulur.
+    @State var work: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -39,16 +41,14 @@ struct AddView: View {
                             .focused($typing)
                             .submitLabel(.search)
                             .autocorrectionDisabled()
-                            .onSubmit { Task { await find(text: query, auto: false) } }
+                            .onSubmit { start { await find(text: query, auto: false) } }
                         Button("Ara") {
                             typing = false
-                            Task { await find(text: query, auto: false) }
+                            start { await find(text: query, auto: false) }
                         }
                         .buttonStyle(.borderless)
                         .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture { typing = true }
                 }
 
                 if busy || !status.isEmpty {
@@ -56,6 +56,8 @@ struct AddView: View {
                         HStack(spacing: 10) {
                             if busy { ProgressView() }
                             Text(status).foregroundStyle(.secondary)
+                            Spacer()
+                            if busy { Button("Durdur") { stop() }.buttonStyle(.borderless) }
                         }
                     }
                 }
@@ -63,35 +65,48 @@ struct AddView: View {
                 if !results.isEmpty {
                     Section("Hangisi senin elindeki?") {
                         ForEach(results) { hit in
-                            Button { Task { await add(hit.id) } } label: { row(hit) }
+                            Button { start { await add(hit.id) } } label: { row(hit) }
                         }
                     }
                 }
             }
-            .disabled(busy)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Albüm ekle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Kapat") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Kapat") { stop(); dismiss() } }
             }
             .fullScreenCover(isPresented: $camera) {
-                CameraPicker { image in Task { await recognize(image) } }
+                CameraPicker { image in start { await recognize(image) } }
                     .ignoresSafeArea()
             }
             .onChange(of: picked) { _, item in
                 guard let item else { return }
-                Task {
+                picked = nil
+                start {
                     if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
                         await recognize(image)
                     } else {
                         status = "Fotoğraf açılamadı."
                     }
-                    picked = nil
                 }
             }
+            .onDisappear { stop() }
         }
+    }
+
+    /// Önceki aramayı durdurup yenisini başlatır.
+    private func start(_ job: @escaping @MainActor () async -> Void) {
+        work?.cancel()
+        work = Task { @MainActor in await job() }
+    }
+
+    private func stop() {
+        work?.cancel()
+        work = nil
+        busy = false
+        status = ""
     }
 
     private func row(_ r: ReleaseHit) -> some View {
@@ -109,9 +124,10 @@ struct AddView: View {
         busy = true
         status = "Fotoğraf okunuyor…"
         let reading = await Recognizer.read(image)
+        guard !Task.isCancelled else { return }
         if let code = reading.barcode {
             status = "Barkod bulundu, albüm aranıyor…"
-            if await find(barcode: code, auto: true) { return }
+            if await find(barcode: code, auto: true) || Task.isCancelled { return }
         }
         if reading.text.isEmpty {
             busy = false
@@ -130,6 +146,7 @@ struct AddView: View {
         status = "Aranıyor…"
         do {
             let hits = try await MusicBrainz.search(barcode: barcode, text: text)
+            guard !Task.isCancelled else { return false }
             if let best = hits.first, auto, barcode != nil || best.score >= 95 {
                 await add(best.id)
                 return true
@@ -139,8 +156,10 @@ struct AddView: View {
             status = hits.isEmpty ? "Sonuç yok. Adını yazıp tekrar dene." : ""
             return !hits.isEmpty
         } catch {
-            busy = false
-            status = error.localizedDescription
+            if !Task.isCancelled {
+                busy = false
+                status = error.localizedDescription
+            }
             return false
         }
     }
@@ -151,14 +170,18 @@ struct AddView: View {
         status = "Bilgiler ve kapak indiriliyor…"
         do {
             let found = try await MusicBrainz.album(releaseID: releaseID)
+            // Kullanıcı bu sırada vazgeçtiyse rafa ekleme.
+            guard !Task.isCancelled else { return }
             let cover = found.cover ?? photo?.squareCropped()
             library.add(found.album, cover: cover)
             let id = found.album.id
             dismiss()
             library.path = [id]
         } catch {
-            busy = false
-            status = error.localizedDescription
+            if !Task.isCancelled {
+                busy = false
+                status = error.localizedDescription
+            }
         }
     }
 }

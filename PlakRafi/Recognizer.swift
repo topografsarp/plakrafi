@@ -18,9 +18,11 @@ enum Recognizer {
                 barcodes.symbologies = [.ean13, .ean8, .upce]
                 let words = VNRecognizeTextRequest()
                 words.recognitionLevel = .accurate
+                words.automaticallyDetectsLanguage = true
 
                 let handler = VNImageRequestHandler(cgImage: cg, orientation: orientation)
-                try? handler.perform([barcodes, words])
+                try? handler.perform([barcodes])
+                try? handler.perform([words])
 
                 // En büyük yazılar çoğunlukla sanatçı ve albüm adıdır.
                 let lines = (words.results ?? [])

@@ -58,7 +58,7 @@ struct CoverView: View {
 
     var body: some View {
         Group {
-            if let image = library.photo(for: album) {
+            if let image = library.photo(for: album, side: size) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 LinearGradient(colors: [album.spineColor, Color(white: 0.1)], startPoint: .topLeading, endPoint: .bottomTrailing)

@@ -13,8 +13,16 @@ struct LandscapeView: View {
     @State var pos: Double = 0
     @State var dragStart: Double?
     @State var anim: Task<Void, Never>?
+    /// Sıralı liste ve her albümün ayraç yazısı; kaydırırken yeniden hesaplanmaz.
+    @State var list: [Album] = []
+    @State var keys: [String] = []
 
-    private var albums: [Album] { sort.sorted(library.albums) }
+    private func rebuild() {
+        list = sort.sorted(library.albums)
+        keys = list.map { marker.key($0) }
+        // Albüm silinince konum listenin dışında kalmasın.
+        pos = min(max(pos, 0), Double(max(list.count - 1, 0)))
+    }
 
     // Ölçüler
     private var h: CGFloat { min(size.height * 0.74, 420) }
@@ -25,7 +33,31 @@ struct LandscapeView: View {
     private var eye: CGFloat { h * 2.6 }
 
     var body: some View {
-        let list = albums
+        ZStack(alignment: .topLeading) {
+            shelf
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+                .gesture(drag(list))
+            // Düğmeler kaydırma alanının üstünde, dokunuşları kendileri alır.
+            buttons(list)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear {
+            rebuild()
+            pos = Double(list.firstIndex { $0.id == library.selectedID } ?? 0)
+        }
+        .onChange(of: library.albums) { _, _ in rebuild() }
+        .onChange(of: sort) { _, _ in
+            let id = library.selectedID
+            rebuild()
+            pos = Double(list.firstIndex { $0.id == id } ?? 0)
+        }
+        .onChange(of: marker) { _, _ in rebuild() }
+    }
+
+    private var shelf: some View {
         ZStack(alignment: .topLeading) {
             Theme.background
             if list.isEmpty {
@@ -44,15 +76,6 @@ struct LandscapeView: View {
                 }
                 markers(list)
             }
-            buttons(list)
-        }
-        .frame(width: size.width, height: size.height)
-        .clipped()
-        .contentShape(Rectangle())
-        .gesture(drag(list))
-        .toolbar(.hidden, for: .navigationBar)
-        .onAppear {
-            pos = Double(list.firstIndex { $0.id == library.selectedID } ?? 0)
         }
     }
 
@@ -122,8 +145,8 @@ struct LandscapeView: View {
         if marker != .none {
             let range = visibleRange(list.count)
             ForEach(range, id: \.self) { n in
-                let key = marker.key(list[n])
-                if !key.isEmpty, n == 0 || marker.key(list[n - 1]) != key {
+                let key = n < keys.count ? keys[n] : ""
+                if !key.isEmpty, n == 0 || keys[n - 1] != key {
                     let x = size.width / 2 + CGFloat(Double(n) - pos) * gap
                     if abs(x - size.width / 2) < size.width / 2 - 110 {
                         Text(key)

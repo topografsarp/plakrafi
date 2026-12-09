@@ -42,7 +42,6 @@ struct DetailView: View {
         .confirmationDialog("Bu albüm raftan silinsin mi?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Sil", role: .destructive) {
                 library.delete(albumID)
-                dismiss()
             }
         }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhoto, matching: .images)
@@ -86,6 +85,7 @@ struct DetailView: View {
                 .padding(.bottom, 16)
             Text(album.title).font(.title.bold()).lineLimit(3)
             Button {
+                library.searchText = album.artist
                 library.path.removeAll()
             } label: {
                 HStack(spacing: 4) {

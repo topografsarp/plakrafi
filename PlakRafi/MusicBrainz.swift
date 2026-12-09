@@ -9,7 +9,7 @@ enum LookupError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notFound: return "Albüm bulunamadı."
-        case .server(let code): return code == 503 ? "Veritabanı meşgul. Birkaç saniye sonra tekrar dene." : "Bağlantı hatası (\(code))."
+        case .server: return "Albüm veritabanına ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene."
         }
     }
 }
@@ -27,23 +27,36 @@ struct ReleaseHit: Identifiable, Hashable {
 }
 
 enum MusicBrainz {
-    private static let agent = "PlakRafi/1.0 (kisisel plak arsivi)"
+    /// MusicBrainz, kendini tanıtan uygulamalara daha az sınır koyar.
+    private static let agent = "PlakRafi/1.1 ( https://github.com/topografsarp/plakrafi )"
     @MainActor private static var lastCall = Date.distantPast
 
-    /// MusicBrainz saniyede bir istek ister.
+    /// MusicBrainz saniyede bir istek ister. Meşgul derse sessizce birkaç kez yeniden dener.
     @MainActor
     private static func get(_ url: URL) async throws -> Data {
-        let wait = 1.1 - Date().timeIntervalSince(lastCall)
-        if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-        lastCall = Date()
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(agent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 404 { throw LookupError.notFound }
-        guard code == 200 else { throw LookupError.server(code) }
-        return data
+        var lastError: Error = LookupError.server(503)
+        for attempt in 0..<5 {
+            let wait = 1.0 - Date().timeIntervalSince(lastCall)
+            if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            try Task.checkCancellation()
+            lastCall = Date()
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200 { return data }
+                if code == 404 { throw LookupError.notFound }
+                lastError = LookupError.server(code)
+                guard code == 503 || code == 429 || code >= 500 else { throw lastError }
+            } catch let error as URLError where error.code != .cancelled {
+                lastError = error
+            }
+            // 0,5 sn, 1 sn, 2 sn, 3 sn bekleyip tekrar dene.
+            try await Task.sleep(nanoseconds: UInt64([0.5, 1, 2, 3, 3][attempt] * 1_000_000_000))
+        }
+        throw lastError
     }
 
     // MARK: Arama
@@ -119,7 +132,8 @@ enum MusicBrainz {
     static func search(barcode: String? = nil, text: String? = nil) async throws -> [ReleaseHit] {
         let query: String
         if let barcode {
-            query = "barcode:\(barcode)"
+            let short = barcode.hasPrefix("0") ? String(barcode.dropFirst()) : "0" + barcode
+            query = "barcode:\(barcode) OR barcode:\(short)"
         } else {
             let cleaned = (text ?? "").replacingOccurrences(of: #"[:\"\\/!(){}\[\]^~*?+-]"#, with: " ", options: .regularExpression)
             query = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,7 +249,7 @@ enum MusicBrainz {
         if let groupID { paths.append("release-group/\(groupID)") }
         for path in paths {
             guard let url = URL(string: "https://coverartarchive.org/\(path)/front-500") else { continue }
-            var request = URLRequest(url: url)
+            var request = URLRequest(url: url, timeoutInterval: 15)
             request.setValue(agent, forHTTPHeaderField: "User-Agent")
             if let result = try? await URLSession.shared.data(for: request),
                (result.1 as? HTTPURLResponse)?.statusCode == 200,
@@ -262,10 +276,11 @@ enum MusicBrainz {
             var found: [String]
             switch type {
             case "instrument":
-                found = (r.attributes ?? []).map(Credits.translate)
+                found = (r.attributes ?? []).filter { !Credits.qualifiers.contains($0.lowercased()) }.map(Credits.translate)
                 if found.isEmpty { found = ["Enstrüman"] }
             case "vocal":
-                found = ["Vokal"]
+                let kind = (r.attributes ?? []).filter { !Credits.qualifiers.contains($0.lowercased()) }
+                found = kind.isEmpty ? ["Vokal"] : kind.map(Credits.translate)
             default:
                 found = [Credits.translate(type)]
             }
@@ -276,6 +291,8 @@ enum MusicBrainz {
         var list: [Credit] {
             order.map { Credit(name: $0, role: (roles[$0] ?? []).joined(separator: ", ")) }
         }
+
+        static let qualifiers: Set<String> = ["additional", "guest", "solo", "co", "assistant", "executive", "associate", "task"]
 
         static let words: [String: String] = [
             "producer": "Prodüktör", "engineer": "Kayıt mühendisi", "recording": "Kayıt",

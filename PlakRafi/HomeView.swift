@@ -8,25 +8,24 @@ struct HomeView: View {
 
     @AppStorage("sort") var sort = SortKey.added
     @State var filter: MediaFormat?
-    @State var query = ""
 
-    private var visible: [Album] {
+    private func makeList() -> [Album] {
+        let query = library.searchText
         let matching = library.albums.filter { album in
+            guard filter == nil || album.format == filter else { return false }
+            if query.isEmpty { return true }
             let text = ([album.artist, album.title] + album.tracks.map(\.title)).joined(separator: " ")
-            return (filter == nil || album.format == filter) &&
-                (query.isEmpty || text.localizedCaseInsensitiveContains(query))
+            return text.localizedCaseInsensitiveContains(query)
         }
         return sort.sorted(matching)
-    }
-
-    private var selected: Album? {
-        visible.first { $0.id == library.selectedID } ?? visible.first
     }
 
     private var coverSize: CGFloat { max(160, min(width * 0.64, 280)) }
 
     var body: some View {
-        ScrollView {
+        let visible = makeList()
+        let selected = visible.first { $0.id == library.selectedID } ?? visible.first
+        return ScrollView {
             VStack(spacing: 18) {
                 chips
                 if let album = selected {
@@ -43,7 +42,7 @@ struct HomeView: View {
                     }
                     .padding(.horizontal, 22)
 
-                    strip
+                    strip(visible, selectedID: album.id)
                     Text("Telefonu yan çevir, raf açılsın.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
@@ -70,7 +69,7 @@ struct HomeView: View {
             .padding(.bottom, 8)
         }
         .navigationTitle("Plak Rafı")
-        .searchable(text: $query, prompt: "Sanatçı, albüm ya da parça ara")
+        .searchable(text: $library.searchText, prompt: "Sanatçı, albüm ya da parça ara")
         .toolbar {
             Button { settings = true } label: { Image(systemName: "gearshape") }
                 .accessibilityLabel("Ayarlar")
@@ -98,11 +97,11 @@ struct HomeView: View {
         }
     }
 
-    private var strip: some View {
+    private func strip(_ visible: [Album], selectedID: UUID) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 8) {
                 ForEach(visible) { album in
-                    let on = album.id == selected?.id
+                    let on = album.id == selectedID
                     Button {
                         withAnimation { library.selectedID = album.id }
                     } label: {

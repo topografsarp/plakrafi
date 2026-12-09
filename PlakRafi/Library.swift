@@ -51,6 +51,24 @@ struct Album: Codable, Identifiable, Hashable {
     var colorHex: Int?
     var autoFilled = false
 
+    init() {}
+
+    /// Eksik alanlar varsayılan değeri alır; böylece güncellemeler eski arşivi bozmaz.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func get<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+        }
+        id = get(.id, UUID()); added = get(.added, Date()); musicBrainzID = get(.musicBrainzID, "")
+        artist = get(.artist, ""); title = get(.title, ""); year = get(.year, ""); released = get(.released, "")
+        country = get(.country, ""); label = get(.label, ""); catalogNumber = get(.catalogNumber, "")
+        barcode = get(.barcode, ""); format = get(.format, MediaFormat.vinyl); formatDetail = get(.formatDetail, "")
+        genre = get(.genre, ""); styles = get(.styles, [String]()); pressNotes = get(.pressNotes, "")
+        notes = get(.notes, ""); condition = get(.condition, ""); tracks = get(.tracks, [Track]())
+        credits = get(.credits, [Credit]()); photoName = get(.photoName, String?.none)
+        colorHex = get(.colorHex, Int?.none); autoFilled = get(.autoFilled, false)
+    }
+
     var spineColor: Color {
         if let hex = colorHex {
             return Color(red: Double((hex >> 16) & 255) / 255,
@@ -78,6 +96,8 @@ final class Library: ObservableObject {
     @Published var selectedID: UUID?
     /// Açık albüm sayfaları.
     @Published var path: [UUID] = []
+    /// Ana ekrandaki arama.
+    @Published var searchText = ""
 
     private let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     private var file: URL { folder.appendingPathComponent("arsiv.json") }
@@ -136,12 +156,16 @@ final class Library: ObservableObject {
         save()
     }
 
-    func photo(for album: Album) -> UIImage? {
+    /// Kapak, istenen boyuta küçültülmüş ve önbellekte tutulmuş olarak.
+    func photo(for album: Album, side: CGFloat = 600) -> UIImage? {
         if let demo = demoCovers[album.id] { return demo }
         guard let name = album.photoName else { return nil }
-        if let image = cache.object(forKey: name as NSString) { return image }
-        guard let image = UIImage(contentsOfFile: folder.appendingPathComponent(name).path) else { return nil }
-        cache.setObject(image, forKey: name as NSString)
+        let bucket = side <= 80 ? 160 : side <= 200 ? 400 : 800
+        let key = "\(name)#\(bucket)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        guard let full = UIImage(contentsOfFile: folder.appendingPathComponent(name).path) else { return nil }
+        let image = full.preparingThumbnail(of: CGSize(width: bucket, height: bucket)) ?? full
+        cache.setObject(image, forKey: key)
         return image
     }
 
