@@ -7,6 +7,8 @@ struct SettingsView: View {
     @AppStorage("wood") var wood = false
     @AppStorage("dice") var dice = true
     @State var key = KeyStore.read()
+    @State var testResult = ""
+    @State var testing = false
 
     var body: some View {
         NavigationStack {
@@ -28,6 +30,16 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Link("Ücretsiz anahtar al", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                    Button(testing ? "Deneniyor…" : "Anahtarı dene") {
+                        KeyStore.write(key.trimmingCharacters(in: .whitespacesAndNewlines))
+                        testing = true
+                        Task {
+                            testResult = await CoverAI.test()
+                            testing = false
+                        }
+                    }
+                    .disabled(testing || key.isEmpty)
+                    if !testResult.isEmpty { Text(testResult).font(.footnote).foregroundStyle(.secondary) }
                 } header: {
                     Text("Kapaktan tanıma")
                 } footer: {

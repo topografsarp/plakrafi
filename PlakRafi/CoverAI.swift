@@ -42,6 +42,13 @@ enum CoverAI {
     enum AIError: LocalizedError {
         case noKey, badKey, limit, server(Int), unreadable
 
+        /// Başka bir modelle denemeye değecek hatalar.
+        var isModelProblem: Bool {
+            if case .server = self { return true }
+            if case .unreadable = self { return false }
+            return false
+        }
+
         var errorDescription: String? {
             switch self {
             case .noKey: return "Kapaktan tanıma için Ayarlar'a Gemini anahtarını gir."
@@ -63,15 +70,50 @@ enum CoverAI {
         guard !key.isEmpty else { throw AIError.noKey }
         guard let jpeg = image.scaledForUpload().jpegData(compressionQuality: 0.7) else { throw AIError.unreadable }
 
-        var model = UserDefaults.standard.string(forKey: modelKey) ?? ""
-        if model.isEmpty { model = try await pickModel(key: key) }
-        do {
-            return try await ask(model: model, key: key, jpeg: jpeg)
-        } catch AIError.server(404) {
-            // Model adı değişmiş olabilir; listeden yeniden seç.
-            model = try await pickModel(key: key)
-            return try await ask(model: model, key: key, jpeg: jpeg)
+        return try await withWorkingModel(key: key) { model in
+            try await ask(model: model, key: key, parts: [
+                ["text": prompt],
+                ["inline_data": ["mime_type": "image/jpeg", "data": jpeg.base64EncodedString()]]
+            ])
         }
+    }
+
+    /// Ayarlar'daki "Anahtarı dene": hangi modelin çalıştığını ya da hatayı söyler.
+    static func test() async -> String {
+        let key = KeyStore.read().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return AIError.noKey.localizedDescription }
+        do {
+            _ = try await withWorkingModel(key: key) { model in
+                try await ask(model: model, key: key, parts: [["text": "Yalnızca {\"title\":\"ok\"} döndür."]])
+            }
+            let model = (UserDefaults.standard.string(forKey: modelKey) ?? "").replacingOccurrences(of: "models/", with: "")
+            return "Çalışıyor (\(model))."
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Kayıtlı modeli dener; olmazsa ücretsiz olabilecek Flash modellerini yeniden sırayla dener.
+    /// Ücretsiz planda kapalı modeller 429 ya da 403 döndürür; o zaman sıradakine geçer.
+    private static func withWorkingModel<T>(key: String, _ run: (String) async throws -> T) async throws -> T {
+        var tried: Set<String> = []
+        var lastError: Error = AIError.server(404)
+        if let saved = UserDefaults.standard.string(forKey: modelKey), !saved.isEmpty {
+            tried.insert(saved)
+            do { return try await run(saved) } catch let e as AIError where e.isModelProblem { lastError = e }
+        }
+        for model in try await candidates(key: key) where !tried.contains(model) {
+            tried.insert(model)
+            do {
+                let result = try await run(model)
+                UserDefaults.standard.set(model, forKey: modelKey)
+                return result
+            } catch let e as AIError where e.isModelProblem {
+                lastError = e
+            }
+            if tried.count >= 6 { break }
+        }
+        throw lastError
     }
 
     private static let prompt = """
@@ -90,22 +132,19 @@ enum CoverAI {
         let candidates: [Candidate]?
     }
 
-    private static func ask(model: String, key: String, jpeg: Data) async throws -> Guess {
+    private static func ask(model: String, key: String, parts: [[String: Any]]) async throws -> Guess {
         var request = URLRequest(url: URL(string: base + model + ":generateContent")!, timeoutInterval: 25)
         request.httpMethod = "POST"
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
-            "contents": [["parts": [
-                ["text": prompt],
-                ["inline_data": ["mime_type": "image/jpeg", "data": jpeg.base64EncodedString()]]
-            ]]],
+            "contents": [["parts": parts]],
             "generationConfig": ["responseMimeType": "application/json", "temperature": 0]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try check(response)
+        try check(response, data)
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         let text = reply.candidates?.first?.content?.parts?.compactMap(\.text).joined() ?? ""
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"),
@@ -122,24 +161,28 @@ enum CoverAI {
         let models: [Model]?
     }
 
-    /// Ücretsiz katmandaki hızlı "Flash" modellerinden en yenisini seçer.
-    private static func pickModel(key: String) async throws -> String {
+    /// Görüntü anlayan hızlı modeller, en yeni sürüm önce.
+    private static func candidates(key: String) async throws -> [String] {
         var request = URLRequest(url: URL(string: base + "models?pageSize=200")!, timeoutInterval: 15)
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         let (data, response) = try await URLSession.shared.data(for: request)
-        try check(response)
+        try check(response, data)
         let all = (try JSONDecoder().decode(ModelList.self, from: data).models ?? [])
             .filter { ($0.supportedGenerationMethods ?? []).contains("generateContent") }
             .map(\.name)
-        let skip = ["image", "tts", "audio", "live", "embedding", "thinking", "exp", "preview", "lite", "8b"]
-        let flash = all.filter { name in
-            name.contains("flash") && !skip.contains { name.contains($0) }
+        let skip = ["image", "tts", "audio", "live", "embedding", "thinking", "exp", "8b", "robotics", "computer"]
+        func usable(_ name: String) -> Bool { !skip.contains { name.contains($0) } }
+        func group(_ name: String) -> Int {
+            if name.contains("flash") && !name.contains("lite") && !name.contains("preview") { return 0 }
+            if name.contains("flash") && !name.contains("preview") { return 1 }
+            if name.contains("gemini") && !name.contains("pro") && !name.contains("preview") { return 2 }
+            if name.contains("flash") { return 3 }
+            return 4
         }
-        guard let best = flash.max(by: { version($0) < version($1) }) ?? all.first(where: { $0.contains("flash") }) else {
-            throw AIError.server(404)
-        }
-        UserDefaults.standard.set(best, forKey: modelKey)
-        return best
+        let list = all.filter { usable($0) && group($0) < 4 }
+            .sorted { group($0) != group($1) ? group($0) < group($1) : version($0) > version($1) }
+        guard !list.isEmpty else { throw AIError.server(404) }
+        return list
     }
 
     /// "models/gemini-3.8-flash" → 3.8
@@ -148,14 +191,16 @@ enum CoverAI {
         return Double(name[range]) ?? 0
     }
 
-    private static func check(_ response: URLResponse) throws {
+    private static func check(_ response: URLResponse, _ data: Data) throws {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        switch code {
-        case 200: return
-        case 400, 401, 403: throw AIError.badKey
-        case 429: throw AIError.limit
-        default: throw AIError.server(code)
+        guard code != 200 else { return }
+        let text = String(decoding: data, as: UTF8.self)
+        if text.contains("API_KEY_INVALID") || text.contains("API key not valid") || code == 401 { throw AIError.badKey }
+        if code == 429 {
+            // "limit: 0" bu modelin ücretsiz planda kapalı olduğunu gösterir.
+            throw text.contains("limit: 0") ? AIError.server(429) : AIError.limit
         }
+        throw AIError.server(code)
     }
 }
 
@@ -167,5 +212,12 @@ extension UIImage {
         let k = 768 / side
         let target = CGSize(width: size.width * k, height: size.height * k)
         return UIGraphicsImageRenderer(size: target).image { _ in draw(in: CGRect(origin: .zero, size: target)) }
+    }
+}
+
+extension Result where Failure == Error {
+    /// Hata fırlatan bir async işi Result'a çevirir.
+    init(asyncCatching body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
     }
 }

@@ -127,15 +127,22 @@ struct AddView: View {
         status = "Albüm tanınıyor…"
         // Barkod/yazı okuma telefonda, kapak tanıma Gemini'de; ikisi aynı anda çalışır.
         async let readingTask = Recognizer.read(image)
-        async let guessTask: CoverAI.Guess? = CoverAI.hasKey ? (try? await CoverAI.identify(image)) : nil
+        async let guessTask: Result<CoverAI.Guess, Error>? = CoverAI.hasKey ? (await Result(asyncCatching: { try await CoverAI.identify(image) })) : nil
         let reading = await readingTask
         guard !Task.isCancelled else { return }
         if let code = reading.barcode {
             status = "Barkod bulundu, albüm aranıyor…"
             if await find(barcode: code, auto: true) || Task.isCancelled { return }
         }
-        let guess = await guessTask
+        let outcome = await guessTask
         guard !Task.isCancelled else { return }
+        var aiNote = ""
+        var guess: CoverAI.Guess?
+        switch outcome {
+        case .success(let g)?: guess = g
+        case .failure(let e)?: aiNote = e.localizedDescription
+        case nil: aiNote = CoverAI.AIError.noKey.localizedDescription
+        }
         if let guess, let title = guess.title, !title.isEmpty {
             status = "\(guess.artist ?? "") – \(title) aranıyor…"
             do {
@@ -152,15 +159,16 @@ struct AddView: View {
                 if Task.isCancelled { return }
             }
         }
+        if guess != nil && aiNote.isEmpty { aiNote = "Kapak tanınamadı." }
         if reading.text.isEmpty {
             busy = false
-            status = CoverAI.hasKey
-                ? "Albüm tanınamadı. Adını yazıp ara."
-                : "Kapaktan tanıma için Ayarlar'a Gemini anahtarını gir. Şimdilik adını yazıp arayabilirsin."
+            status = aiNote + " Adını yazıp ara."
             return
         }
+        // Kapakta okunan yazıyla bulunanlar yalnızca öneri; seçmeden rafa eklenmez.
         query = reading.text
-        await find(text: reading.text, auto: true)
+        await find(text: reading.text, auto: false)
+        if !Task.isCancelled && !aiNote.isEmpty { status = aiNote + (results.isEmpty ? " Adını yazıp ara." : " Aşağıdakilerden birini seç ya da adını yaz.") }
     }
 
     /// En iyi sonuç çok güçlüyse doğrudan ekler; değilse listeyi gösterir.
@@ -172,7 +180,7 @@ struct AddView: View {
         do {
             let hits = try await MusicBrainz.search(barcode: barcode, text: text)
             guard !Task.isCancelled else { return false }
-            if let best = hits.first, auto, barcode != nil || best.score >= 95 {
+            if let best = hits.first, auto, barcode != nil {
                 await add(best.id)
                 return true
             }
