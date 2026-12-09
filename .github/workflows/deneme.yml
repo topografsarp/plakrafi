@@ -1,0 +1,13 @@
+name: Deneme
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo calisiyor
+  mac15:
+    runs-on: macos-15
+    steps:
+      - run: sw_vers; xcodebuild -version
