@@ -14,6 +14,19 @@ enum LookupError: LocalizedError {
     }
 }
 
+/// Bir albüm (bütün baskıları birlikte).
+struct AlbumHit: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let artist: String
+    let year: String
+    let kind: String
+    let score: Int
+    let rank: Int
+
+    var coverURL: URL? { URL(string: "https://coverartarchive.org/release-group/\(id)/front-250") }
+}
+
 struct ReleaseHit: Identifiable, Hashable {
     let id: String
     let title: String
@@ -72,9 +85,10 @@ enum MusicBrainz {
         let artistCredit: [ArtistCredit]?
         let labelInfo: [LabelInfo]?
         let media: [Medium]?
+        let status: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, score, title, date, country, media
+            case id, score, title, date, country, media, status
             case artistCredit = "artist-credit"
             case labelInfo = "label-info"
         }
@@ -126,6 +140,118 @@ enum MusicBrainz {
 
     static func credit(_ list: [ArtistCredit]?) -> String {
         (list ?? []).map { ($0.name ?? "") + ($0.joinphrase ?? "") }.joined()
+    }
+
+    // MARK: Albüm (release group) araması
+
+    private struct GroupPage: Decodable {
+        struct Group: Decodable {
+            let id: String
+            let score: Int?
+            let title: String
+            let primaryType: String?
+            let secondaryTypes: [String]?
+            let firstReleaseDate: String?
+            let artistCredit: [ArtistCredit]?
+
+            enum CodingKeys: String, CodingKey {
+                case id, score, title
+                case primaryType = "primary-type"
+                case secondaryTypes = "secondary-types"
+                case firstReleaseDate = "first-release-date"
+                case artistCredit = "artist-credit"
+            }
+        }
+        let releaseGroups: [Group]?
+
+        enum CodingKeys: String, CodingKey { case releaseGroups = "release-groups" }
+    }
+
+    private static func sanitize(_ text: String) -> String {
+        text.replacingOccurrences(of: #"[:\"\\/!(){}\[\]^~*?+&|-]"#, with: " ", options: .regularExpression)
+            .split(separator: " ").joined(separator: " ")
+    }
+
+    private static func quoted(_ s: String) -> String { "\"" + sanitize(s) + "\"" }
+
+    /// "pink floyd animals" gibi serbest yazıyla albüm arar; sanatçı ve albüm adına birlikte bakar.
+    @MainActor
+    static func searchAlbums(text: String) async throws -> [AlbumHit] {
+        let q = sanitize(text)
+        guard !q.isEmpty else { return [] }
+        let words = q.lowercased().split(separator: " ").map(String.init)
+        // Önce bütün kelimeler sanatçı ya da albüm adında geçsin; sonuç yoksa gevşek arama.
+        let strict = words.map { "(artist:\($0) OR releasegroup:\($0))" }.joined(separator: " AND ")
+        var hits = try await groups(query: strict, wanted: q)
+        if hits.isEmpty { hits = try await groups(query: q, wanted: q) }
+        return hits
+    }
+
+    /// Kapak tanımadan gelen sanatçı ve albüm adıyla, alan alan arar.
+    @MainActor
+    static func searchAlbums(artist: String, title: String) async throws -> [AlbumHit] {
+        var q = "releasegroup:" + quoted(title)
+        if !artist.isEmpty { q += " AND artist:" + quoted(artist) }
+        var hits = try await groups(query: q, wanted: artist + " " + title)
+        if hits.isEmpty { hits = try await searchAlbums(text: artist + " " + title) }
+        return hits
+    }
+
+    @MainActor
+    private static func groups(query: String, wanted: String) async throws -> [AlbumHit] {
+        var parts = URLComponents(string: "https://musicbrainz.org/ws/2/release-group")!
+        parts.queryItems = [URLQueryItem(name: "query", value: query),
+                            URLQueryItem(name: "fmt", value: "json"),
+                            URLQueryItem(name: "limit", value: "40")]
+        let page = try JSONDecoder().decode(GroupPage.self, from: try await get(parts.url!))
+        let want = Set(wanted.lowercased().split(separator: " ").map(String.init))
+        func tokens(_ s: String) -> Set<String> { Set(sanitize(s).lowercased().split(separator: " ").map(String.init)) }
+
+        let hits = (page.releaseGroups ?? []).map { g -> AlbumHit in
+            let artist = credit(g.artistCredit)
+            var rank = g.score ?? 0
+            if g.primaryType == "Album" { rank += 30 } else if g.primaryType == "EP" { rank += 10 }
+            if !(g.secondaryTypes ?? []).isEmpty { rank -= 45 }       // canlı, derleme, remix…
+            let a = tokens(artist), t = tokens(g.title)
+            if !a.isEmpty && a.isSubset(of: want) { rank += 40 }      // sanatçı adı tam yazılmış
+            if !t.isEmpty && t.isSubset(of: want) { rank += 25 }      // albüm adı tam yazılmış
+            if !want.isEmpty && want.isSubset(of: a.union(t)) { rank += 25 }
+            let kind = ([g.primaryType ?? ""] + (g.secondaryTypes ?? [])).filter { !$0.isEmpty }.joined(separator: ", ")
+            return AlbumHit(id: g.id, title: g.title, artist: artist,
+                            year: String((g.firstReleaseDate ?? "").prefix(4)), kind: kind,
+                            score: g.score ?? 0, rank: rank)
+        }
+        return hits.sorted { $0.rank > $1.rank }
+    }
+
+    /// Albümün baskıları arasından elindekine en uyanı seçer: katalog no, biçim, resmi baskı, en eski.
+    @MainActor
+    static func pickRelease(group: String, format: MediaFormat, catalogNumber: String?) async throws -> String {
+        let url = URL(string: "https://musicbrainz.org/ws/2/release?release-group=\(group)&inc=labels+media&fmt=json&limit=100")!
+        let releases = try JSONDecoder().decode(SearchPage.self, from: try await get(url)).releases ?? []
+        guard !releases.isEmpty else { throw LookupError.notFound }
+        let wantCat = (catalogNumber ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+        let wantFormat: String
+        switch format {
+        case .vinyl: wantFormat = "vinyl"
+        case .cd: wantFormat = "cd"
+        case .cassette: wantFormat = "cassette"
+        }
+        func rank(_ r: SearchRelease) -> Int {
+            var n = 0
+            let cats = (r.labelInfo ?? []).compactMap(\.catalogNumber).map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+            if !wantCat.isEmpty && cats.contains(wantCat) { n += 200 }
+            let formats = (r.media ?? []).compactMap(\.format).joined(separator: " ").lowercased()
+            if formats.contains(wantFormat) { n += 60 }
+            if r.status == "Official" { n += 40 }
+            if !(r.date ?? "").isEmpty { n += 5 }
+            return n
+        }
+        let best = releases.sorted {
+            let a = rank($0), b = rank($1)
+            return a != b ? a > b : ($0.date ?? "9999") < ($1.date ?? "9999")
+        }.first!
+        return best.id
     }
 
     /// Sanatçı ve albüm adıyla, alan alan arar (kapak tanımadan gelen tahmin için).

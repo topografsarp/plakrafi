@@ -2,15 +2,17 @@ import SwiftUI
 import PhotosUI
 
 /// Fotoğraftan albümü bulur ve kendiliğinden rafa ekler.
+/// Önce albüm bulunur (ör. Pink Floyd – Animals), sonra seçilen biçime uyan baskısı eklenir.
 struct AddView: View {
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
 
+    @AppStorage("addFormat") var format = MediaFormat.vinyl
     @State var photo: UIImage?
     @State var picked: PhotosPickerItem?
     @State var camera = false
     @State var query = ""
-    @State var results: [ReleaseHit] = []
+    @State var results: [AlbumHit] = []
     @State var status = ""
     @State var busy = false
     @FocusState var typing: Bool
@@ -20,6 +22,16 @@ struct AddView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Picker("Biçim", selection: $format) {
+                        ForEach(MediaFormat.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                } footer: {
+                    Text("Elindeki baskının biçimi. Aynı albümün doğru baskısını seçmek için kullanılır.")
+                }
+
                 Section {
                     if let photo {
                         Image(uiImage: photo).resizable().scaledToFit()
@@ -39,14 +51,14 @@ struct AddView: View {
 
                 Section("Ya da adını yaz") {
                     HStack {
-                        TextField("Sanatçı ve albüm adı", text: $query)
+                        TextField("Ör. Pink Floyd Animals", text: $query)
                             .focused($typing)
                             .submitLabel(.search)
                             .autocorrectionDisabled()
-                            .onSubmit { start { await find(text: query, auto: false) } }
+                            .onSubmit { start { await searchByName(query) } }
                         Button("Ara") {
                             typing = false
-                            start { await find(text: query, auto: false) }
+                            start { await searchByName(query) }
                         }
                         .buttonStyle(.borderless)
                         .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -65,9 +77,9 @@ struct AddView: View {
                 }
 
                 if !results.isEmpty {
-                    Section("Hangisi senin elindeki?") {
+                    Section("Hangisi?") {
                         ForEach(results) { hit in
-                            Button { start { await add(hit.id) } } label: { row(hit) }
+                            Button { start { await addAlbum(hit.id, catalogNumber: nil) } } label: { row(hit) }
                         }
                     }
                 }
@@ -98,6 +110,26 @@ struct AddView: View {
         }
     }
 
+    private func row(_ hit: AlbumHit) -> some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: hit.coverURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Theme.button
+            }
+            .frame(width: 52, height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hit.title).foregroundStyle(.primary).lineLimit(2)
+                Text(hit.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text([hit.year, hit.kind].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: İş akışı
+
     /// Önceki aramayı durdurup yenisini başlatır.
     private func start(_ job: @escaping @MainActor () async -> Void) {
         work?.cancel()
@@ -111,12 +143,10 @@ struct AddView: View {
         status = ""
     }
 
-    private func row(_ r: ReleaseHit) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(r.artist) – \(r.title)").foregroundStyle(.primary)
-            Text([String(r.date.prefix(4)), r.country, r.format, r.label, r.catalogNumber].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary)
-        }
+    private func show(_ error: Error) {
+        guard !Task.isCancelled else { return }
+        busy = false
+        status = error.localizedDescription
     }
 
     @MainActor
@@ -128,77 +158,105 @@ struct AddView: View {
         // Barkod/yazı okuma telefonda, kapak tanıma Gemini'de; ikisi aynı anda çalışır.
         async let readingTask = Recognizer.read(image)
         async let guessTask: Result<CoverAI.Guess, Error>? = CoverAI.hasKey ? (await Result(asyncCatching: { try await CoverAI.identify(image) })) : nil
+
+        // 1) Barkod: en kesin yol.
         let reading = await readingTask
         guard !Task.isCancelled else { return }
         if let code = reading.barcode {
             status = "Barkod bulundu, albüm aranıyor…"
-            if await find(barcode: code, auto: true) || Task.isCancelled { return }
-        }
-        let outcome = await guessTask
-        guard !Task.isCancelled else { return }
-        var aiNote = ""
-        var guess: CoverAI.Guess?
-        switch outcome {
-        case .success(let g)?: guess = g
-        case .failure(let e)?: aiNote = e.localizedDescription
-        case nil: aiNote = CoverAI.AIError.noKey.localizedDescription
-        }
-        if let guess, let title = guess.title, !title.isEmpty {
-            status = "\(guess.artist ?? "") – \(title) aranıyor…"
             do {
-                let hits = try await MusicBrainz.search(artist: guess.artist ?? "", title: title)
+                let hits = try await MusicBrainz.search(barcode: code)
                 guard !Task.isCancelled else { return }
-                if let pick = MusicBrainz.best(hits, format: guess.format, catalogNumber: guess.catalogNumber) {
-                    await add(pick.id)
+                if let best = hits.first {
+                    if let guessFormat = hits.first?.format, !guessFormat.isEmpty {
+                        format = MediaFormat(text: guessFormat)
+                    }
+                    await addRelease(best.id)
                     return
                 }
-                query = [guess.artist ?? "", title].joined(separator: " ")
-                results = hits
-                if !hits.isEmpty { busy = false; status = ""; return }
             } catch {
                 if Task.isCancelled { return }
             }
         }
-        if guess != nil && aiNote.isEmpty { aiNote = "Kapak tanınamadı." }
-        if reading.text.isEmpty {
-            busy = false
-            status = aiNote + " Adını yazıp ara."
-            return
+
+        // 2) Kapak tanıma.
+        var note = ""
+        switch await guessTask {
+        case .success(let guess)?:
+            if let title = guess.title, !title.isEmpty {
+                let artist = guess.artist ?? ""
+                status = "\(artist) – \(title) bulundu, ekleniyor…"
+                if let f = guess.format, !f.isEmpty { format = MediaFormat(text: f) }
+                do {
+                    let albums = try await MusicBrainz.searchAlbums(artist: artist, title: title)
+                    guard !Task.isCancelled else { return }
+                    if let top = albums.first, top.score >= 80 {
+                        await addAlbum(top.id, catalogNumber: guess.catalogNumber)
+                        return
+                    }
+                    query = [artist, title].filter { !$0.isEmpty }.joined(separator: " ")
+                    results = Array(albums.prefix(12))
+                    busy = false
+                    status = albums.isEmpty ? "\(artist) – \(title) veritabanında bulunamadı. Adını değiştirip ara." : "Listeden seç."
+                    return
+                } catch {
+                    show(error); return
+                }
+            }
+            note = "Kapak tanınamadı."
+        case .failure(let error)?:
+            note = error.localizedDescription
+        case nil:
+            note = CoverAI.AIError.noKey.localizedDescription
         }
-        // Kapakta okunan yazıyla bulunanlar yalnızca öneri; seçmeden rafa eklenmez.
-        query = reading.text
-        await find(text: reading.text, auto: false)
-        if !Task.isCancelled && !aiNote.isEmpty { status = aiNote + (results.isEmpty ? " Adını yazıp ara." : " Aşağıdakilerden birini seç ya da adını yaz.") }
+        guard !Task.isCancelled else { return }
+
+        // 3) Kapakta okunan yazı: yalnızca öneri, seçmeden eklenmez.
+        if !reading.text.isEmpty {
+            query = reading.text
+            await searchByName(reading.text)
+            if !Task.isCancelled { status = note + (results.isEmpty ? " Adını yazıp ara." : " Listeden seç ya da adını yaz.") }
+        } else {
+            busy = false
+            status = note + " Adını yazıp ara."
+        }
     }
 
-    /// En iyi sonuç çok güçlüyse doğrudan ekler; değilse listeyi gösterir.
-    @discardableResult
+    /// Yazılan adla albüm arar; sonuçlar listelenir, kullanıcı seçer.
     @MainActor
-    private func find(barcode: String? = nil, text: String? = nil, auto: Bool) async -> Bool {
+    private func searchByName(_ text: String) async {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         busy = true
+        results = []
         status = "Aranıyor…"
         do {
-            let hits = try await MusicBrainz.search(barcode: barcode, text: text)
-            guard !Task.isCancelled else { return false }
-            if let best = hits.first, auto, barcode != nil {
-                await add(best.id)
-                return true
-            }
-            results = hits
+            let albums = try await MusicBrainz.searchAlbums(text: text)
+            guard !Task.isCancelled else { return }
+            results = Array(albums.prefix(15))
             busy = false
-            status = hits.isEmpty ? "Sonuç yok. Adını yazıp tekrar dene." : ""
-            return !hits.isEmpty
+            status = albums.isEmpty ? "Sonuç yok. Yazımı kontrol edip tekrar dene." : ""
         } catch {
-            if !Task.isCancelled {
-                busy = false
-                status = error.localizedDescription
-            }
-            return false
+            show(error)
+        }
+    }
+
+    /// Albümün seçilen biçimdeki baskısını bulup ekler.
+    @MainActor
+    private func addAlbum(_ groupID: String, catalogNumber: String?) async {
+        busy = true
+        status = "Baskı seçiliyor…"
+        do {
+            let releaseID = try await MusicBrainz.pickRelease(group: groupID, format: format, catalogNumber: catalogNumber)
+            guard !Task.isCancelled else { return }
+            await addRelease(releaseID)
+        } catch {
+            show(error)
         }
     }
 
     @MainActor
-    private func add(_ releaseID: String) async {
+    private func addRelease(_ releaseID: String) async {
         busy = true
         status = "Bilgiler ve kapak indiriliyor…"
         do {
@@ -211,10 +269,7 @@ struct AddView: View {
             dismiss()
             library.path = [id]
         } catch {
-            if !Task.isCancelled {
-                busy = false
-                status = error.localizedDescription
-            }
+            show(error)
         }
     }
 }
