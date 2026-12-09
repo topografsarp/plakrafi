@@ -8,6 +8,7 @@ enum DetailTab: String, CaseIterable, Identifiable {
 
 struct DetailView: View {
     @EnvironmentObject var library: Library
+    @Environment(\.verticalSizeClass) var verticalSizeClass
     @Environment(\.dismiss) var dismiss
     let albumID: UUID
 
@@ -23,7 +24,7 @@ struct DetailView: View {
         Group {
             if let album = library.album(albumID) {
                 GeometryReader { geo in
-                    if geo.size.width > geo.size.height {
+                    if verticalSizeClass == .compact {
                         landscape(album, geo.size)
                     } else {
                         portrait(album, geo.size)

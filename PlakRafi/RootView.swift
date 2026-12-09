@@ -3,6 +3,8 @@ import SwiftUI
 /// Telefon dikeyken ana ekranı, yan çevrilince rafı gösterir.
 struct RootView: View {
     @EnvironmentObject var library: Library
+    /// Yan çevrilmiş iPhone'da dikey boyut sınıfı 'compact' olur; klavye bunu değiştirmez.
+    @Environment(\.verticalSizeClass) var verticalSizeClass
     @State private var adding = false
     @State private var settings = false
 
@@ -18,12 +20,13 @@ struct RootView: View {
                         .frame(width: geo.size.height, height: geo.size.width)
                         .rotationEffect(.degrees(90))
                         .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                } else if geo.size.width > geo.size.height {
+                } else if verticalSizeClass == .compact {
                     LandscapeView(size: geo.size)
                 } else {
                     HomeView(width: geo.size.width, adding: $adding, settings: $settings)
                 }
             }
+            .ignoresSafeArea(.keyboard)
             .background(Theme.background.ignoresSafeArea())
             .navigationDestination(for: UUID.self) { DetailView(albumID: $0) }
         }
