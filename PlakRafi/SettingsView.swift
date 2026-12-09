@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("marker") var marker = ShelfMarker.date
     @AppStorage("wood") var wood = false
     @AppStorage("dice") var dice = true
+    @State var key = KeyStore.read()
 
     var body: some View {
         NavigationStack {
@@ -23,6 +24,16 @@ struct SettingsView: View {
                     Toggle("Zar düğmesi", isOn: $dice)
                 }
                 Section {
+                    SecureField("Gemini anahtarı", text: $key)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Link("Ücretsiz anahtar al", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                } header: {
+                    Text("Kapaktan tanıma")
+                } footer: {
+                    Text("Anahtar yalnızca bu telefonda saklanır. Kapak fotoğrafı tanınmak için Google'a gönderilir; ücretsiz planda Google bu fotoğrafları ürünlerini geliştirmek için kullanabilir.")
+                }
+                Section {
                     Text("Albüm bilgileri ve kapaklar MusicBrainz ve Cover Art Archive'dan gelir.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -31,7 +42,12 @@ struct SettingsView: View {
             .background(Theme.background)
             .navigationTitle("Ayarlar")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Bitti") { dismiss() } }
+            .toolbar {
+                Button("Bitti") {
+                    KeyStore.write(key.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+            }
         }
     }
 }

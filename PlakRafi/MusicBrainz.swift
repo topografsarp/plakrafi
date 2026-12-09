@@ -128,6 +128,36 @@ enum MusicBrainz {
         (list ?? []).map { ($0.name ?? "") + ($0.joinphrase ?? "") }.joined()
     }
 
+    /// Sanatçı ve albüm adıyla, alan alan arar (kapak tanımadan gelen tahmin için).
+    @MainActor
+    static func search(artist: String, title: String) async throws -> [ReleaseHit] {
+        func quoted(_ s: String) -> String {
+            "\"" + s.replacingOccurrences(of: "\\", with: " ").replacingOccurrences(of: "\"", with: " ") + "\""
+        }
+        var query = "release:" + quoted(title)
+        if !artist.isEmpty { query += " AND artist:" + quoted(artist) }
+        return try await search(rawQuery: query)
+    }
+
+    /// Kapak tanımanın tahminine en uyan baskıyı seçer: katalog no, biçim, sonra skor.
+    static func best(_ hits: [ReleaseHit], format: String?, catalogNumber: String?) -> ReleaseHit? {
+        let wantFormat = (format ?? "").lowercased()
+        let wantCat = (catalogNumber ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+        func rank(_ h: ReleaseHit) -> Int {
+            var r = h.score
+            let cat = h.catalogNumber.lowercased().filter { $0.isLetter || $0.isNumber }
+            if !wantCat.isEmpty, !cat.isEmpty, cat == wantCat { r += 200 }
+            let f = h.format.lowercased()
+            if !wantFormat.isEmpty {
+                if (wantFormat.contains("vinyl") && f.contains("vinyl")) ||
+                   (wantFormat.contains("cd") && f.contains("cd")) ||
+                   (wantFormat.contains("cassette") && f.contains("cassette")) { r += 50 }
+            }
+            return r
+        }
+        return hits.filter { $0.score >= 60 }.max { rank($0) < rank($1) }
+    }
+
     @MainActor
     static func search(barcode: String? = nil, text: String? = nil) async throws -> [ReleaseHit] {
         let query: String
@@ -138,6 +168,11 @@ enum MusicBrainz {
             let cleaned = (text ?? "").replacingOccurrences(of: #"[:\"\\/!(){}\[\]^~*?+-]"#, with: " ", options: .regularExpression)
             query = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        return try await search(rawQuery: query)
+    }
+
+    @MainActor
+    private static func search(rawQuery query: String) async throws -> [ReleaseHit] {
         guard !query.isEmpty else { return [] }
         var parts = URLComponents(string: "https://musicbrainz.org/ws/2/release")!
         parts.queryItems = [URLQueryItem(name: "query", value: query),

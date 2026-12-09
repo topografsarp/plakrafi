@@ -32,7 +32,9 @@ struct AddView: View {
                         Label("Galeriden seç", systemImage: "photo")
                     }
                 } footer: {
-                    Text("Arka kapaktaki barkodu çekersen albüm en doğru şekilde bulunur. Barkod yoksa ön kapağı çek.")
+                    Text(CoverAI.hasKey
+                         ? "Ön kapağı ekranı dolduracak şekilde çek. Barkod varsa arka kapak en kesin sonucu verir."
+                         : "Barkodu çek ya da adını yaz. Kapaktan tanıma için Ayarlar'a Gemini anahtarını gir.")
                 }
 
                 Section("Ya da adını yaz") {
@@ -122,16 +124,39 @@ struct AddView: View {
         photo = image
         results = []
         busy = true
-        status = "Fotoğraf okunuyor…"
-        let reading = await Recognizer.read(image)
+        status = "Albüm tanınıyor…"
+        // Barkod/yazı okuma telefonda, kapak tanıma Gemini'de; ikisi aynı anda çalışır.
+        async let readingTask = Recognizer.read(image)
+        async let guessTask: CoverAI.Guess? = CoverAI.hasKey ? (try? await CoverAI.identify(image)) : nil
+        let reading = await readingTask
         guard !Task.isCancelled else { return }
         if let code = reading.barcode {
             status = "Barkod bulundu, albüm aranıyor…"
             if await find(barcode: code, auto: true) || Task.isCancelled { return }
         }
+        let guess = await guessTask
+        guard !Task.isCancelled else { return }
+        if let guess, let title = guess.title, !title.isEmpty {
+            status = "\(guess.artist ?? "") – \(title) aranıyor…"
+            do {
+                let hits = try await MusicBrainz.search(artist: guess.artist ?? "", title: title)
+                guard !Task.isCancelled else { return }
+                if let pick = MusicBrainz.best(hits, format: guess.format, catalogNumber: guess.catalogNumber) {
+                    await add(pick.id)
+                    return
+                }
+                query = [guess.artist ?? "", title].joined(separator: " ")
+                results = hits
+                if !hits.isEmpty { busy = false; status = ""; return }
+            } catch {
+                if Task.isCancelled { return }
+            }
+        }
         if reading.text.isEmpty {
             busy = false
-            status = "Fotoğrafta yazı ya da barkod okunamadı. Adını yazıp ara."
+            status = CoverAI.hasKey
+                ? "Albüm tanınamadı. Adını yazıp ara."
+                : "Kapaktan tanıma için Ayarlar'a Gemini anahtarını gir. Şimdilik adını yazıp arayabilirsin."
             return
         }
         query = reading.text
