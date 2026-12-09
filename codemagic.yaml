@@ -1,0 +1,31 @@
+workflows:
+  plakrafi:
+    name: Plak Rafi
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+    scripts:
+      - name: iPhone için derle (imzasız)
+        script: |
+          set -o pipefail
+          xcodebuild -project PlakRafi.xcodeproj -target PlakRafi \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR="$CM_BUILD_DIR/build" \
+            build > derleme.log 2>&1 || true
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" derleme.log | sort -u | head -80
+          test -d build/PlakRafi.app
+      - name: IPA paketle
+        script: |
+          mkdir -p Payload
+          cp -R build/PlakRafi.app Payload/
+          zip -qr PlakRafi.ipa Payload
+    artifacts:
+      - PlakRafi.ipa
+      - derleme.log
