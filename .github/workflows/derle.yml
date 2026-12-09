@@ -1,0 +1,84 @@
+name: Derle
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  derle:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode sürümü
+        run: xcodebuild -version
+
+      - name: iPhone için derle (imzasız)
+        run: |
+          set -o pipefail
+          xcodebuild -project PlakRafi.xcodeproj -target PlakRafi \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            build > derleme.log 2>&1 || true
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" derleme.log | sort -u | head -80
+          test -d build/PlakRafi.app
+
+      - name: Hataları özetle
+        if: failure()
+        run: |
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "error:" derleme.log | sort -u | head -60 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: derleme-kaydi
+          path: derleme.log
+
+      - name: IPA paketle
+        run: |
+          mkdir Payload
+          cp -R build/PlakRafi.app Payload/
+          zip -qr PlakRafi.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlakRafi-ipa
+          path: PlakRafi.ipa
+
+  ekran:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Simülatör için derle
+        run: |
+          xcodebuild -project PlakRafi.xcodeproj -target PlakRafi \
+            -configuration Debug -sdk iphonesimulator ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            CONFIGURATION_BUILD_DIR="$PWD/sim" build > sim.log 2>&1 || true
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" sim.log | sort -u | head -40
+          test -d sim/PlakRafi.app
+
+      - name: Ekran görüntüleri
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" sim/PlakRafi.app
+          mkdir -p shots
+          for s in home shelf detail; do
+            xcrun simctl launch --terminate-running-process "$UDID" com.example.plakrafi -demo YES -screen "$s"
+            sleep 8
+            xcrun simctl io "$UDID" screenshot "shots/$s.png"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ekran-goruntuleri
+          path: shots
