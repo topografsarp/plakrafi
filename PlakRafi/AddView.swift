@@ -181,7 +181,8 @@ struct AddView: View {
 
         // 2) Kapak tanıma.
         var note = ""
-        switch await guessTask {
+        let outcome = await guessTask
+        switch outcome {
         case .success(let guess)?:
             if let title = guess.title, !title.isEmpty {
                 let artist = guess.artist ?? ""
