@@ -78,9 +78,9 @@ struct LandscapeView: View {
                 }
                 ForEach(visibleRange(list.count), id: \.self) { n in
                     record(list[n], d: Double(n) - pos)
-                        .zIndex(-abs(Double(n) - pos))
+                        .zIndex(1000 - abs(Double(n) - pos))
                 }
-                markers(list)
+                markers(list).zIndex(2000)
             }
         }
     }
