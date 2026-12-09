@@ -16,6 +16,9 @@ struct LandscapeView: View {
     /// Sıralı liste ve her albümün ayraç yazısı; kaydırırken yeniden hesaplanmaz.
     @State var list: [Album] = []
     @State var keys: [String] = []
+    /// Açılırken öne doğru gelen kapak.
+    @State var opening: Album?
+    @State var openProgress: CGFloat = 0
 
     private func rebuild() {
         list = sort.sorted(library.albums)
@@ -26,8 +29,8 @@ struct LandscapeView: View {
 
     // Ölçüler
     private var h: CGFloat { min(size.height * 0.74, 420) }
-    private var w: CGFloat { max(18, h * 0.068) }
-    private var gap: CGFloat { h * 0.3 }
+    private var w: CGFloat { max(26, h * 0.1) }
+    private var gap: CGFloat { h * 0.36 }
     private var top: CGFloat { (size.height - h) / 2 + 24 }
     /// Göz uzaklığı: kapakların ne kadar daraldığını belirler.
     private var eye: CGFloat { h * 2.6 }
@@ -40,11 +43,14 @@ struct LandscapeView: View {
                 .gesture(drag(list))
             // Düğmeler kaydırma alanının üstünde, dokunuşları kendileri alır.
             buttons(list)
+            if let album = opening { flyingCover(album) }
         }
         .frame(width: size.width, height: size.height)
         .clipped()
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
+            opening = nil
+            openProgress = 0
             rebuild()
             pos = Double(list.firstIndex { $0.id == library.selectedID } ?? 0)
         }
@@ -253,8 +259,34 @@ struct LandscapeView: View {
         }
     }
 
-    private func open(_ album: Album) {
-        library.selectedID = album.id
-        library.path.append(album.id)
+    /// Kapak raftan dönerek ekranın ortasına doğru büyür.
+    private func flyingCover(_ album: Album) -> some View {
+        let side = min(size.height * 0.82, size.width * 0.5)
+        return ZStack {
+            Color.black.opacity(0.75 * openProgress)
+            CoverView(album: album, size: side)
+                .shadow(color: .black.opacity(0.6), radius: 30, y: 20)
+                .rotation3DEffect(.degrees(Double(1 - openProgress) * 82), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
+                .scaleEffect(0.3 + 0.7 * openProgress)
+                .offset(y: (top + h / 2 - size.height / 2) * (1 - openProgress))
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
     }
+
+    private func open(_ album: Album) {
+        guard opening == nil else { return }
+        opening = album
+        openProgress = 0
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { openProgress = 1 }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            library.selectedID = album.id
+            library.path.append(album.id)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            opening = nil
+            openProgress = 0
+        }
+    }
+
 }
